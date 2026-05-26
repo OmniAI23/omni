@@ -1,12 +1,18 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  output: 'export',
+  // output: 'export', // Commented out for dev to allow rewrites
   images: {
     unoptimized: true,
   },
-  // Note: rewrites don't work with output: 'export', 
-  // but that's okay because FastAPI handles the /api routes.
+  async rewrites() {
+    return [
+      {
+        source: '/api/:path*',
+        destination: 'http://0.0.0.0:8080/api/:path*',
+      },
+    ];
+  },
 };
 
 export default nextConfig;

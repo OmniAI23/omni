@@ -3,51 +3,85 @@ from services.embedding_client import get_embeddings
 from services.pinecone_client import query_similar_documents
 from services.prompt_builder import build_prompt
 import os
-import logging # Import logging
-from vertexai.generative_models import GenerativeModel
+import logging
+from google import genai
+from google.genai import types
+from contextlib import asynccontextmanager
 
-# Configure logging (ensure this is configured appropriately for your environment)
+# Configure logging
 logging.basicConfig(level=logging.INFO)
 
-model = GenerativeModel(os.getenv("GEMINI_MODEL_NAME", "gemini-2.0-flash-001"))
+# Set the model name to the requested gemini-live-2.5-flash-native-audio
+MODEL_NAME = os.getenv("GEMINI_MODEL_NAME", "gemini-live-2.5-flash-native-audio")
+
+# Initialize the GenAI client specifically for Vertex AI
+# To use Vertex AI, we provide vertexai=True, plus project and location.
+client = genai.Client(
+    vertexai=True,
+    project=os.getenv("GCP_PROJECT_ID"),
+    location=os.getenv("GCP_LOCATION")
+)
 
 async def get_gemini_response_streaming_rag(user_input: str, user_id: str, bot_id: str):
-    logging.info(f"Received chat query: {user_input} for bot_id: {bot_id}") # Log received query
+    logging.info(f"Received chat query: {user_input} for bot_id: {bot_id}")
 
     # Step 1: Get embedding for the user input
-    # This part is correct, it uses user_input to get the embedding
     embeddings = await get_embeddings([user_input])
     query_embedding = embeddings[0]
 
     # Step 2: Query Pinecone for similar documents
-    # FIX: Call query_similar_documents with the correct arguments:
-    #      the query_embedding and the bot_id.
-    #      Also, remove 'await' as query_similar_documents is synchronous.
     top_chunks = query_similar_documents(query_embedding, bot_id)
 
-    logging.info(f"Retrieved {len(top_chunks)} chunks from Pinecone.") # Log number of retrieved chunks
-    # Ensure retrieved chunks have 'text' in metadata before logging
-    for i, chunk in enumerate(top_chunks):
-         if 'metadata' in chunk and 'text' in chunk['metadata']:
-              logging.info(f"Chunk {i+1}: {chunk['metadata']['text']}") # Log each retrieved chunk's text
-         else:
-              logging.info(f"Chunk {i+1}: [Metadata or text missing]")
+    logging.info(f"Retrieved {len(top_chunks)} chunks from Pinecone.")
 
-
-    if not top_chunks:
-        logging.warning("No chunks retrieved from Pinecone for this query.") # Log warning if no chunks
-        yield "The information is not available in the provided context."
-        return
+    context_texts = [chunk['metadata']['text'] for chunk in top_chunks if 'metadata' in chunk and 'text' in chunk['metadata']]
 
     # Step 3: Build the prompt for the language model
-    # Extract the text from the metadata of the retrieved chunks
-    context_texts = [chunk['metadata']['text'] for chunk in top_chunks if 'metadata' in chunk and 'text' in chunk['metadata']]
     prompt = build_prompt(user_input, context_texts)
 
-    logging.info(f"Prompt sent to Gemini:\n{prompt}") # Log the full prompt
+    logging.info(f"Prompt sent to Gemini ({MODEL_NAME}):\n{prompt}")
 
-    # Step 4: Get streaming response from Gemini
-    stream = model.generate_content(prompt, stream=True)
+    # Step 4: Get streaming response from Gemini using the new SDK
+    try:
+        response = client.models.generate_content_stream(
+            model=MODEL_NAME,
+            contents=prompt,
+        )
 
-    for chunk in stream:
-        yield chunk.text or ""
+        for chunk in response:
+            yield chunk.text or ""
+    except Exception as e:
+        logging.error(f"Error calling Gemini: {e}")
+        yield f"Error: {str(e)}"
+
+async def get_gemini_multimodal_response(file_bytes: bytes, mime_type: str, user_input: str, user_id: str, bot_id: str):
+    """
+    Handles multimodal input (audio/video) by sending files directly to Gemini.
+    """
+    logging.info(f"Received multimodal query ({mime_type}) for bot_id: {bot_id}")
+
+    try:
+        prompt_text = user_input or "Please analyze this file and provide a detailed summary or answer based on its content."
+        
+        response = client.models.generate_content(
+            model=MODEL_NAME,
+            contents=[
+                types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+                prompt_text
+            ]
+        )
+        return response.text
+    except Exception as e:
+        logging.error(f"Error calling Gemini Multimodal: {e}")
+        return f"Error: {str(e)}"
+
+async def get_gemini_voice_response(audio_bytes: bytes, user_id: str, bot_id: str):
+    return await get_gemini_multimodal_response(audio_bytes, "audio/wav", "Please answer the user's request based on the audio provided.", user_id, bot_id)
+
+@asynccontextmanager
+async def gemini_live_session():
+    """
+    Context manager for a Gemini Live session.
+    """
+    async with client.models.live.connect(model=MODEL_NAME, config={'generation_config': {'response_modalities': ['AUDIO']}}) as session:
+        yield session

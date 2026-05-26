@@ -5,7 +5,28 @@ import axios from "axios";
 import { Users, Bot, BarChart3, Search, ShieldCheck, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 
-const API_BASE_URL = "http://localhost:8000";
+// Helper to get the correct API URL
+const getBaseUrl = () => {
+  if (typeof window === "undefined") return "/api";
+  
+  const { hostname, protocol, host } = window.location;
+  
+  // If we're in IDX
+  if (hostname.includes(".idx.googleusercontent.com")) {
+    // UPDATED: Backend is running on 8080
+    return `${protocol}//${host.replace(/^[0-9]+-/, "8080-")}/api`;
+  }
+  
+  // If we're on localhost but the backend is on 8080
+  if (hostname === "localhost" || hostname === "127.0.0.1") {
+    return `${protocol}//${hostname}:8080/api`;
+  }
+  
+  // Production
+  return "/api";
+};
+
+const API_BASE_URL = getBaseUrl();
 
 export default function AdminDashboard() {
   const [token, setToken] = useState<string | null>(null);
